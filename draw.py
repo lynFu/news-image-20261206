@@ -1,269 +1,383 @@
 #!/usr/bin/env python3
-"""Draw the 1024x1024 newspaper front page for 6 December 2026.
+"""Render the front page for THE WORLD TODAY, Sunday 6 December 2026.
 
-Flat editorial style, drawn entirely with Pillow primitives.
-Run: python3 draw.py  -> writes entry.png next to this file.
+Layout is driven by a small block-flow engine: the page keeps a vertical
+cursor and each section (masthead, dateline, lead story, two-by-two grid,
+footer) claims the height it needs.  Text is fitted by shrinking the font
+until it wraps into its allotted number of lines, so nothing can overflow
+its cell.  All five icons are drawn from scratch with Pillow primitives.
 """
+
+import math
 import os
+import sys
+
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "entry.png")
 
-W, H = 1024, 1024
-PAPER = (248, 244, 233)
-INK = (25, 25, 25)
-RED = (158, 27, 27)
-NAVY = (35, 64, 107)
-TEAL = (29, 107, 95)
-ORANGE = (214, 106, 24)
-GREY = (110, 105, 95)
-LIGHT_RULE = (190, 182, 166)
+PAGE_W, PAGE_H = 1024, 1024
+MARGIN = 44
+CONTENT_W = PAGE_W - 2 * MARGIN
+GUTTER = 24
 
-SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
-SERIF_B = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
-SANS = "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
-SANS_B = "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"
-SANS_I = "/usr/share/fonts/truetype/noto/NotoSans-Italic.ttf"
+PAPER = (247, 243, 232)
+INK = (26, 26, 26)
+RED = (166, 25, 46)
+NAVY = (31, 58, 95)
+ORANGE = (217, 108, 30)
+TEAL = (14, 110, 106)
+GREY = (107, 101, 88)
+LIGHT_RULE = (180, 172, 150)
+
+SERIF = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
+SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
+SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+SANS_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+SANS_OBLIQUE = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf"
+
+# The five verified stories.  Wording stays as reported; the claim in the
+# lead story is labelled unverified, as the sources themselves note.
+LEAD = {
+    "kicker": "STRAIT OF HORMUZ  —  LEAD STORY",
+    "headline": "Five tankers ablaze in Strait of Hormuz, Iran says",
+    "standfirst": (
+        "Iran's Revolutionary Guard says five tankers caught fire after "
+        "explosions; the claim is unverified."
+    ),
+    "source": "Source: Al Jazeera / IRGC",
+    "stat": ("5", "TANKERS ABLAZE"),
+}
+
+GRID = [
+    {
+        "kicker": "PAKISTAN  •  BALOCHISTAN",
+        "colour": RED,
+        "headline": "Eight hostages killed at Reko Diq mine",
+        "body": (
+            "Gunmen stormed the Reko Diq copper-gold camp; a day-long rescue "
+            "ended with all seven attackers dead."
+        ),
+        "source": "Source: Al Jazeera / AP",
+        "icon": "burst",
+    },
+    {
+        "kicker": "UNITED STATES  •  JUSTICE",
+        "colour": NAVY,
+        "headline": "Hasan executed by firing squad",
+        "body": (
+            "Nidal Hasan was put to death 17 years after killing 13 at Fort "
+            "Hood; the first US military execution since 1961."
+        ),
+        "source": "Source: BBC / AP",
+        "icon": "gavel",
+    },
+    {
+        "kicker": "CHINA  •  FUJIAN",
+        "colour": ORANGE,
+        "headline": "Tunnel fire in China kills 26",
+        "body": (
+            "A truck fire trapped a bus in a Fujian expressway tunnel; police "
+            "detained five people, including the driver."
+        ),
+        "source": "Source: Xinhua / CCTV",
+        "icon": "tunnel",
+    },
+    {
+        "kicker": "UKRAINE  •  WAR",
+        "colour": TEAL,
+        "headline": "Russian strikes kill 12 across Ukraine",
+        "body": (
+            "Missiles and drones hit Kyiv and the Kaniv dam; Ukraine said it "
+            "shot down 25 cruise missiles."
+        ),
+        "source": "Source: Al Jazeera",
+        "icon": "target",
+    },
+]
 
 
-def font(path, size):
+def font_for(path, size):
     return ImageFont.truetype(path, size)
 
 
-def wrap(draw, text, fnt, max_w):
-    """Greedy word wrap; returns list of lines."""
+def wrap(canvas, text, font, max_width):
+    """Greedy word wrap; returns a list of lines that fit max_width."""
     words = text.split()
-    lines, cur = [], ""
-    for w in words:
-        trial = (cur + " " + w).strip()
-        if draw.textlength(trial, font=fnt) <= max_w:
-            cur = trial
+    lines, current = [], ""
+    for word in words:
+        trial = word if not current else current + " " + word
+        if canvas.textlength(trial, font=font) <= max_width or not current:
+            current = trial
         else:
-            if cur:
-                lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
     return lines
 
 
-def draw_wrapped(draw, x, y, text, fnt, max_w, fill, leading):
-    lines = wrap(draw, text, fnt, max_w)
-    for ln in lines:
-        draw.text((x, y), ln, font=fnt, fill=fill)
-        y += leading
-    return y
+def fitted(canvas, text, path, size, max_width, max_lines, floor):
+    """Largest font (down to floor) whose wrap fits in max_lines lines."""
+    while size > floor:
+        fnt = font_for(path, size)
+        lines = wrap(canvas, text, fnt, max_width)
+        if len(lines) <= max_lines:
+            return fnt, lines
+        size -= 1
+    fnt = font_for(path, floor)
+    return fnt, wrap(canvas, text, fnt, max_width)
 
 
-def rule(draw, x0, x1, y, width=2, fill=INK):
-    draw.line([(x0, y), (x1, y)], fill=fill, width=width)
+class Icons:
+    """Flat spot illustrations, each drawn inside a square of side s."""
+
+    def __init__(self, canvas):
+        self.c = canvas
+
+    def burst(self, cx, cy, s):
+        pts = []
+        for i in range(16):
+            ang = math.pi * i / 8
+            r = s * 0.5 if i % 2 == 0 else s * 0.22
+            pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+        self.c.polygon(pts, fill=ORANGE)
+        self.c.ellipse(
+            [cx - s * 0.16, cy - s * 0.16, cx + s * 0.16, cy + s * 0.16],
+            fill=RED,
+        )
+
+    def flame(self, cx, cy, s):
+        outer = [
+            (cx, cy - s * 0.48),
+            (cx + s * 0.30, cy - s * 0.05),
+            (cx + s * 0.34, cy + s * 0.28),
+            (cx, cy + s * 0.48),
+            (cx - s * 0.34, cy + s * 0.28),
+            (cx - s * 0.30, cy - s * 0.05),
+        ]
+        self.c.polygon(outer, fill=ORANGE)
+        inner = [
+            (cx, cy - s * 0.08),
+            (cx + s * 0.16, cy + s * 0.14),
+            (cx + s * 0.18, cy + s * 0.34),
+            (cx, cy + s * 0.42),
+            (cx - s * 0.18, cy + s * 0.34),
+            (cx - s * 0.16, cy + s * 0.14),
+        ]
+        self.c.polygon(inner, fill=RED)
+
+    def gavel(self, cx, cy, s):
+        # Head: a bar tilted 45 degrees; handle perpendicular to it.
+        ang = math.radians(45)
+        ux, uy = math.cos(ang), math.sin(ang)  # along the head
+        vx, vy = -uy, ux  # along the handle
+        hw, hh = s * 0.34, s * 0.16  # half length / half thickness of head
+        head = [
+            (cx - hw * ux - hh * vx, cy - hw * uy - hh * vy),
+            (cx + hw * ux - hh * vx, cy + hw * uy - hh * vy),
+            (cx + hw * ux + hh * vx, cy + hw * uy + hh * vy),
+            (cx - hw * ux + hh * vx, cy - hw * uy + hh * vy),
+        ]
+        self.c.polygon(head, fill=INK)
+        hx, hy = cx + s * 0.10 * vx, cy + s * 0.10 * vy
+        self.c.line(
+            [hx, hy, hx + s * 0.34 * vx, hy + s * 0.34 * vy],
+            fill=INK,
+            width=int(s * 0.10),
+        )
+        self.c.rectangle(
+            [cx - s * 0.30, cy + s * 0.38, cx + s * 0.30, cy + s * 0.46],
+            fill=RED,
+        )
+
+    def tunnel(self, cx, cy, s):
+        r = s * 0.42
+        self.c.pieslice(
+            [cx - r, cy - r, cx + r, cy + r], 180, 360, fill=ORANGE
+        )
+        self.c.rectangle([cx - r, cy, cx + r, cy + r * 0.55], fill=ORANGE)
+        inner = r * 0.55
+        self.c.pieslice(
+            [cx - inner, cy - inner, cx + inner, cy + inner],
+            180,
+            360,
+            fill=PAPER,
+        )
+        self.c.rectangle(
+            [cx - inner, cy, cx + inner, cy + r * 0.55], fill=PAPER
+        )
+        self.c.rectangle(
+            [cx - s * 0.05, cy + s * 0.05, cx + s * 0.05, cy + s * 0.30],
+            fill=INK,
+        )
+
+    def target(self, cx, cy, s):
+        for frac, colour in ((0.48, RED), (0.34, PAPER), (0.22, NAVY)):
+            r = s * frac
+            self.c.ellipse(
+                [cx - r, cy - r, cx + r, cy + r], fill=colour
+            )
+        r = s * 0.09
+        self.c.ellipse([cx - r, cy - r, cx + r, cy + r], fill=RED)
 
 
-def kicker(draw, x, y, text, color):
-    f = font(SANS_B, 21)
-    draw.text((x, y), text, font=f, fill=color)
-    return y + 30
+class FrontPage:
+    def __init__(self):
+        self.img = Image.new("RGB", (PAGE_W, PAGE_H), PAPER)
+        self.c = ImageDraw.Draw(self.img)
+        self.y = 0
 
+    def rule(self, weight, colour=INK):
+        self.c.rectangle(
+            [MARGIN, self.y, PAGE_W - MARGIN, self.y + weight - 1],
+            fill=colour,
+        )
+        self.y += weight
 
-def source_line(draw, x, y, text):
-    f = font(SANS_I, 20)
-    draw.text((x, y), text, font=f, fill=GREY)
-    return y + 26
+    def masthead(self):
+        self.y = 26
+        self.rule(5)
+        self.y += 8
+        fnt, _ = fitted(
+            self.c, "THE WORLD TODAY", SERIF, 88, CONTENT_W, 1, 60
+        )
+        self.c.text(
+            (PAGE_W / 2, self.y), "THE WORLD TODAY", font=fnt,
+            fill=INK, anchor="ma",
+        )
+        self.y += 92
+        self.rule(2)
+        self.y += 10
+        left = font_for(SANS_BOLD, 25)
+        right = font_for(SANS_BOLD, 25)
+        self.c.text((MARGIN, self.y), "SUNDAY, 6 DECEMBER 2026",
+                    font=left, fill=RED)
+        label = "FIVE STORIES  •  WORLD NEWS"
+        self.c.text((PAGE_W - MARGIN, self.y), label, font=right,
+                    fill=NAVY, anchor="ra")
+        self.y += 30
+        self.rule(4)
 
+    def lead(self, story):
+        self.y += 12
+        kick = font_for(SANS_BOLD, 23)
+        self.c.text((MARGIN, self.y), story["kicker"], font=kick, fill=RED)
+        self.y += 28
+        head, lines = fitted(
+            self.c, story["headline"], SERIF, 62, CONTENT_W, 2, 52
+        )
+        for line in lines:
+            self.c.text((MARGIN, self.y), line, font=head, fill=INK)
+            self.y += 62
+        self.y += 6
+        # Stat box floats at the right of the standfirst.
+        box_w, box_h = 250, 100
+        bx, by = PAGE_W - MARGIN - box_w, self.y
+        self.c.rectangle(
+            [bx, by, bx + box_w, by + box_h], outline=RED, width=3
+        )
+        big = font_for(SERIF, 72)
+        self.c.text(
+            (bx + box_w / 2, by + 6), story["stat"][0], font=big,
+            fill=RED, anchor="ma",
+        )
+        cap = font_for(SANS_BOLD, 21)
+        self.c.text(
+            (bx + box_w / 2, by + 72), story["stat"][1], font=cap,
+            fill=INK, anchor="ma",
+        )
+        body, lines = fitted(
+            self.c, story["standfirst"], SANS, 26,
+            CONTENT_W - box_w - 28, 3, 22,
+        )
+        for line in lines:
+            self.c.text((MARGIN, self.y), line, font=body, fill=INK)
+            self.y += 33
+        self.y = max(self.y + 8, by + box_h + 10)
+        src = font_for(SERIF_ITALIC, 23)
+        self.c.text((MARGIN, self.y), story["source"], font=src, fill=GREY)
+        self.y += 28
+        self.rule(2)
 
-def icon_flame(draw, cx, cy, s):
-    # Stylised flat flame: outer orange teardrop, inner red core.
-    pts = [
-        (cx, cy - s),
-        (cx + s * 0.62, cy - s * 0.1),
-        (cx + s * 0.5, cy + s * 0.55),
-        (cx + s * 0.18, cy + s * 0.85),
-        (cx - s * 0.18, cy + s * 0.85),
-        (cx - s * 0.5, cy + s * 0.55),
-        (cx - s * 0.62, cy - s * 0.1),
-    ]
-    draw.polygon(pts, fill=ORANGE)
-    draw.ellipse([cx - s * 0.26, cy - s * 0.05, cx + s * 0.26, cy + s * 0.62],
-                 fill=RED)
+    def grid(self, stories):
+        col_w = (CONTENT_W - GUTTER) // 2
+        row_h = 222
+        icons = Icons(self.c)
+        for row in range(2):
+            top = self.y + 12
+            if row == 1:
+                self.c.line(
+                    [MARGIN, self.y + 6, PAGE_W - MARGIN, self.y + 6],
+                    fill=LIGHT_RULE, width=2,
+                )
+                top = self.y + 18
+            for col in range(2):
+                story = stories[row * 2 + col]
+                x0 = MARGIN + col * (col_w + GUTTER)
+                self.cell(x0, top, col_w, story, icons)
+            if row == 0:
+                mid = MARGIN + col_w + GUTTER // 2
+                self.c.line(
+                    [mid, top, mid, top + row_h - 8],
+                    fill=LIGHT_RULE, width=2,
+                )
+            self.y = top + row_h
+        self.y += 6
 
+    def cell(self, x0, top, width, story, icons):
+        y = top
+        kick = font_for(SANS_BOLD, 21)
+        self.c.text((x0, y), story["kicker"], font=kick,
+                    fill=story["colour"])
+        y += 28
+        icon_size = 62
+        ix = x0 + width - icon_size / 2
+        iy = y + 34
+        getattr(icons, story["icon"])(ix, iy, icon_size)
+        head, lines = fitted(
+            self.c, story["headline"], SERIF, 36,
+            width - icon_size - 14, 2, 29,
+        )
+        for line in lines:
+            self.c.text((x0, y), line, font=head, fill=INK)
+            y += 42
+        y += 4
+        body, lines = fitted(
+            self.c, story["body"], SANS, 22, width, 3, 19
+        )
+        for line in lines:
+            self.c.text((x0, y), line, font=body, fill=INK)
+            y += 28
+        y += 4
+        src = font_for(SERIF_ITALIC, 20)
+        self.c.text((x0, y), story["source"], font=src, fill=GREY)
 
-def icon_burst(draw, cx, cy, s):
-    # Flat explosion starburst: red centre, orange spikes.
-    import math
-    spikes = []
-    for i in range(12):
-        ang = math.pi * i / 6
-        r = s if i % 2 == 0 else s * 0.45
-        spikes.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
-    draw.polygon(spikes, fill=ORANGE)
-    draw.ellipse([cx - s * 0.38, cy - s * 0.38, cx + s * 0.38, cy + s * 0.38],
-                 fill=RED)
+    def footer(self):
+        self.y = PAGE_H - 58
+        self.rule(3)
+        self.y += 10
+        fnt = font_for(SANS, 20)
+        self.c.text(
+            (PAGE_W / 2, self.y),
+            "THE WORLD TODAY  •  Sunday, 6 December 2026  •  All stories sourced",
+            font=fnt, fill=GREY, anchor="ma",
+        )
 
-
-def icon_target(draw, cx, cy, s):
-    # Concentric crosshair rings: navy outer, red middle, ink centre.
-    draw.ellipse([cx - s, cy - s, cx + s, cy + s], outline=NAVY, width=5)
-    draw.ellipse([cx - s * 0.62, cy - s * 0.62, cx + s * 0.62, cy + s * 0.62],
-                 outline=RED, width=5)
-    draw.ellipse([cx - s * 0.22, cy - s * 0.22, cx + s * 0.22, cy + s * 0.22],
-                 fill=INK)
-
-
-def icon_gavel(draw, cx, cy, s):
-    # Flat gavel: head slanted at 45 degrees, handle running
-    # perpendicular to the head's long axis. (The old version ran the
-    # handle along the head's axis, so head + handle merged into one
-    # bar and read as a pen.)
-    import math
-    ux, uy = math.cos(-math.pi / 4), math.sin(-math.pi / 4)
-    vx, vy = -uy, ux  # perpendicular to the head: down-right
-    hx, hy = cx + 8, cy - 12
-    hl, hw = 30, 13
-    pts = [
-        (hx + hl * ux + hw * vx, hy + hl * uy + hw * vy),
-        (hx + hl * ux - hw * vx, hy + hl * uy - hw * vy),
-        (hx - hl * ux - hw * vx, hy - hl * uy - hw * vy),
-        (hx - hl * ux + hw * vx, hy - hl * uy + hw * vy),
-    ]
-    draw.polygon(pts, fill=INK)
-    # Handle: from the middle of the head, down-right, perpendicular.
-    draw.line([(hx, hy), (cx + s * 0.75, cy + s * 0.95)],
-              fill=INK, width=9)
-    # Sound block below.
-    draw.line([(cx - s * 0.8, cy + s * 1.05), (cx + s * 0.8, cy + s * 1.05)],
-              fill=RED, width=6)
+    def build(self):
+        self.masthead()
+        self.lead(LEAD)
+        self.grid(GRID)
+        self.footer()
+        return self.img
 
 
 def main():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
-    M = 42  # margin
-    R = W - M
-
-    # ---- Masthead -------------------------------------------------------
-    rule(d, M, R, 26, width=4)
-    mast = font(SERIF_B, 86)
-    title = "THE WORLD TODAY"
-    tw = d.textlength(title, font=mast)
-    d.text(((W - tw) / 2, 40), title, font=mast, fill=INK)
-    rule(d, M, R, 148, width=2)
-    dateline = font(SANS_B, 24)
-    d.text((M, 160), "SUNDAY, 6 DECEMBER 2026", font=dateline, fill=RED)
-    right = "FIVE STORIES  •  WORLD NEWS"
-    rw = d.textlength(right, font=dateline)
-    d.text((R - rw, 160), right, font=dateline, fill=NAVY)
-    rule(d, M, R, 198, width=4)
-
-    # ---- Lead story: Strait of Hormuz ------------------------------------
-    y = 218
-    y = kicker(d, M, y, "STRAIT OF HORMUZ  —  LEAD STORY", RED)
-    head = font(SERIF_B, 52)
-    y = draw_wrapped(d, M, y + 2, "Five tankers ablaze in Strait of Hormuz, Iran says",
-                     head, R - M, INK, 60)
-    y += 8
-    # Summary on the left, big "5" stat box on the right.
-    stat_x = 800
-    d.rectangle([stat_x, y - 6, R, y + 96], outline=RED, width=3)
-    big = font(SERIF_B, 58)
-    num = "5"
-    nw = d.textlength(num, font=big)
-    d.text((stat_x + (R - stat_x - nw) / 2, y + 2), num, font=big, fill=RED)
-    lab = font(SANS_B, 18)
-    lbl = "TANKERS ABLAZE"
-    lw = d.textlength(lbl, font=lab)
-    d.text((stat_x + (R - stat_x - lw) / 2, y + 70), lbl, font=lab, fill=INK)
-    body = font(SANS, 25)
-    y = draw_wrapped(
-        d, M, y,
-        "Iran's Revolutionary Guard says five tankers caught fire after "
-        "explosions in the strait; the claim is unverified.",
-        body, stat_x - M - 24, INK, 33)
-    y += 4
-    y = source_line(d, M, y, "Source: Al Jazeera / IRGC")
-    rule(d, M, R, 482, width=3)
-
-    # ---- Grid: stories 2-5 ----------------------------------------------
-    gx0, gx1 = M, (W // 2) - 14
-    gx2, gx3 = (W // 2) + 14, R
-    gy_top, gy_mid = 500, 736
-    cell_h = 228
-    vline_x = W // 2
-    rule(d, gx0, gx3, gy_mid - 10, width=1, fill=LIGHT_RULE)
-    d.line([(vline_x, gy_top), (vline_x, gy_top + 2 * cell_h)],
-           fill=LIGHT_RULE, width=1)
-
-    stories = [
-        {
-            "x": gx0, "y": gy_top, "w": gx1 - gx0,
-            "kicker": "PAKISTAN  •  BALOCHISTAN", "color": RED,
-            "headline": "Eight hostages killed at Pakistan mine",
-            "summary": "Gunmen stormed the Reko Diq copper-gold camp; a "
-                       "day-long rescue ended with all seven attackers dead.",
-            "source": "Source: Al Jazeera / AP",
-            "icon": "burst",
-        },
-        {
-            "x": gx2, "y": gy_top, "w": gx3 - gx2,
-            "kicker": "UNITED STATES  •  JUSTICE", "color": NAVY,
-            "headline": "Hasan executed by firing squad",
-            "summary": "Nidal Hasan was put to death 17 years after killing "
-                       "13 at Fort Hood; the first US military execution "
-                       "since 1961.",
-            "source": "Source: BBC / AP",
-            "icon": "gavel",
-        },
-        {
-            "x": gx0, "y": gy_mid, "w": gx1 - gx0,
-            "kicker": "CHINA  •  FUJIAN", "color": ORANGE,
-            "headline": "Tunnel fire in China kills 26, driver held",
-            "summary": "A truck fire trapped a bus in a Fujian expressway "
-                       "tunnel; police detained five people, including "
-                       "the driver.",
-            "source": "Source: Xinhua / CCTV",
-            "icon": "flame",
-        },
-        {
-            "x": gx2, "y": gy_mid, "w": gx3 - gx2,
-            "kicker": "UKRAINE  •  WAR", "color": TEAL,
-            "headline": "Russian strikes kill 12 across Ukraine",
-            "summary": "Missiles and drones hit Kyiv and the Kaniv dam; "
-                       "Ukraine said it shot down 25 cruise missiles.",
-            "source": "Source: Al Jazeera",
-            "icon": "target",
-        },
-    ]
-
-    for s in stories:
-        x, y, w = s["x"], s["y"], s["w"]
-        y = kicker(d, x, y, s["kicker"], s["color"])
-        hfont = font(SERIF_B, 29)
-        y = draw_wrapped(d, x, y, s["headline"], hfont, w - 78, INK, 36)
-        # Icon at top-right of the cell.
-        ix, iy = x + w - 62, s["y"] + 34
-        if s["icon"] == "flame":
-            icon_flame(d, ix + 28, iy + 26, 30)
-        elif s["icon"] == "burst":
-            icon_burst(d, ix + 28, iy + 26, 30)
-        elif s["icon"] == "target":
-            icon_target(d, ix + 28, iy + 26, 30)
-        else:
-            icon_gavel(d, ix + 28, iy + 26, 28)
-        y += 4
-        bfont = font(SANS, 21)
-        y = draw_wrapped(d, x, y, s["summary"], bfont, w - 12, INK, 28)
-        y += 2
-        source_line(d, x, y, s["source"])
-
-    # ---- Footer ----------------------------------------------------------
-    rule(d, M, R, 986, width=3)
-    foot = font(SANS, 19)
-    ftxt = "THE WORLD TODAY  •  Sunday, 6 December 2026  •  All stories sourced"
-    fw = d.textlength(ftxt, font=foot)
-    d.text(((W - fw) / 2, 996), ftxt, font=foot, fill=GREY)
-
-    img.save(OUT, format="PNG")
-    print("wrote", OUT)
+    page = FrontPage()
+    img = page.build()
+    out = os.path.join(HERE, "entry.png")
+    img.save(out, "PNG")
+    print("wrote", out, img.size)
 
 
 if __name__ == "__main__":

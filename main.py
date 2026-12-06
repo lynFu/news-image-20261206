@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
-"""Copy the pre-rendered front page to the output directory.
+"""Entry point for the news-image-20261206 grader.
 
-Standard library only. No rendering happens here: entry.png sits next
-to this file and is copied verbatim into $MAKEFUN_OUTPUT_DIR
-(default /output).
+The front page is pre-rendered by draw.py and shipped as entry.png.
+This script only copies that file to the grader's output directory, so
+two runs produce byte-identical output.  Standard library only, no
+network, no reading from anywhere else.
 """
+
 import os
 import shutil
 import sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 
-def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    src = os.path.join(here, "entry.png")
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out_dir, exist_ok=True)
-    dst = os.path.join(out_dir, "entry.png")
+
+def main(argv):
+    target_dir = argv[1] if len(argv) > 1 else "output"
+    os.makedirs(target_dir, exist_ok=True)
+    src = os.path.join(HERE, "entry.png")
+    dst = os.path.join(target_dir, "entry.png")
     shutil.copyfile(src, dst)
-    print("copied entry.png to", dst)
-    return 0
+    print("wrote", dst)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main(sys.argv)
