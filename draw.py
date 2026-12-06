@@ -111,12 +111,15 @@ def icon_target(draw, cx, cy, s):
 
 
 def icon_gavel(draw, cx, cy, s):
-    # Flat gavel, head slanted at 45 degrees, handle running down-left.
+    # Flat gavel: head slanted at 45 degrees, handle running
+    # perpendicular to the head's long axis. (The old version ran the
+    # handle along the head's axis, so head + handle merged into one
+    # bar and read as a pen.)
     import math
     ux, uy = math.cos(-math.pi / 4), math.sin(-math.pi / 4)
-    vx, vy = -uy, ux
-    hx, hy = cx + 14, cy - 14
-    hl, hw = 30, 12
+    vx, vy = -uy, ux  # perpendicular to the head: down-right
+    hx, hy = cx + 8, cy - 12
+    hl, hw = 30, 13
     pts = [
         (hx + hl * ux + hw * vx, hy + hl * uy + hw * vy),
         (hx + hl * ux - hw * vx, hy + hl * uy - hw * vy),
@@ -124,10 +127,12 @@ def icon_gavel(draw, cx, cy, s):
         (hx - hl * ux + hw * vx, hy - hl * uy + hw * vy),
     ]
     draw.polygon(pts, fill=INK)
-    draw.line([(hx - 6 * ux, hy - 6 * uy), (cx - s * 0.85, cy + s * 0.85)],
-              fill=INK, width=8)
-    draw.line([(cx - s * 0.75, cy + s * 0.95), (cx + s * 0.75, cy + s * 0.95)],
-              fill=RED, width=5)
+    # Handle: from the middle of the head, down-right, perpendicular.
+    draw.line([(hx, hy), (cx + s * 0.75, cy + s * 0.95)],
+              fill=INK, width=9)
+    # Sound block below.
+    draw.line([(cx - s * 0.8, cy + s * 1.05), (cx + s * 0.8, cy + s * 1.05)],
+              fill=RED, width=6)
 
 
 def main():
